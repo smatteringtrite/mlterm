@@ -27,6 +27,7 @@
   int forceExpose; /* 2 = visual bell */
 
   BOOL ignoreKeyDown;
+  BOOL ctrlKeyDown; /* interpreting a Control+key event (see insertText) */
   NSString *markedText;
   int currentShiftMask;
   NSRange markedRange;
@@ -104,6 +105,14 @@ static int needs_force_bitmap_layer;
 #ifdef DEBUG
 void main_loop_final(void);
 #endif
+
+/*
+ * Whether Control+ch sends a C0 control character (^@, ^A-^Z, ^[, ^\, ^],
+ * ^^, ^_), i.e. ch is one of @A-Z[\]^_ or a-z.
+ */
+static BOOL is_control_key_char(unichar ch) {
+  return ('@' <= ch && ch <= '_') || ('a' <= ch && ch <= 'z');
+}
 
 static void exit_program(void) {
   /* This function is called twice from willClose() and monitor_pty() */
@@ -1009,21 +1018,36 @@ static ui_window_t *get_current_window(ui_window_t *win) {
   /* Alt+x isn't interpreted unless preediting. */
   if (markedText || !(flags & NSAlternateKeyMask) ||
       (flags & NSControlKeyMask)) {
+    ctrlKeyDown = (flags & NSControlKeyMask) ? YES : NO; /* see insertText() */
     [self interpretKeyEvents:[NSArray arrayWithObject:event]];
+    ctrlKeyDown = NO;
   }
 
   if (ignoreKeyDown) {
     ignoreKeyDown = FALSE;
   } else if (!oldMarkedText && !markedText) {
     XKeyEvent kev;
+    char ctl_str[8] = { 0 }; /* ui_xic_get_str() copies UTF_MAX_SIZE bytes */
 
     kev.type = UI_KEY_PRESS;
     kev.state = flags & (NSShiftKeyMask | NSControlKeyMask |
                          NSAlternateKeyMask | NSCommandKeyMask);
 
     if (kev.state & NSControlKeyMask) {
+      NSString *chars = [event characters];
+
       kev.keysym = [[event charactersIgnoringModifiers] characterAtIndex:0];
-      kev.utf8 = [event characters].UTF8String;
+      kev.utf8 = chars.UTF8String;
+
+      /*
+       * Recent macOS can leave Control out of [event characters] ("u" instead
+       * of "\x15" for Control+u). Send the control character in that case.
+       * (ctl_str is "" for ^@, which ui_xic_get_str() sends as NUL.)
+       */
+      if ([chars length] == 1 && is_control_key_char([chars characterAtIndex:0])) {
+        ctl_str[0] = [chars characterAtIndex:0] & 0x1f;
+        kev.utf8 = ctl_str;
+      }
     } else if (kev.state & NSAlternateKeyMask) {
       kev.keysym = [[event charactersIgnoringModifiers] characterAtIndex:0];
       kev.utf8 = NULL;
@@ -1243,7 +1267,21 @@ static ui_window_t *get_current_window(ui_window_t *win) {
 }
 
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+  BOOL wasMarked = (markedText != nil);
+
   [self unmarkText];
+
+  /*
+   * Recent macOS can insert a plain "u" for Control+u when nothing is being
+   * preedited. Ignore it so that keyDown: sends the control character.
+   */
+  if (ctrlKeyDown && !wasMarked) {
+    NSString *str = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
+
+    if ([str length] == 1 && is_control_key_char([str characterAtIndex:0])) {
+      return;
+    }
+  }
 
   if ([string length] > 0) {
     XKeyEvent kev;
