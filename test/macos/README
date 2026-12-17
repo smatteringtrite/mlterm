@@ -1,0 +1,38 @@
+Tests for mlterm on macOS
+=========================
+
+Each test-*.sh says at the top what it checks, what it needs and which
+settings it takes. Tests that can't run here (not macOS, a missing
+permission, no GTK+) report SKIP.
+
+Running
+-------
+
+Build and install the Cocoa app as usual (see doc/en/README.cocoa), then:
+
+  test/macos/run-tests.sh            # every test
+  test/macos/run-tests.sh NAME       # just test-NAME.sh
+
+The tests use ~/mlterm.app. Set MLTERM_APP to test another one.
+
+Tests that open mlterm windows close them again. Don't use the keyboard or
+mouse while they run, and don't cover or minimize the windows (macOS slows
+down apps it can't see).
+
+Before and after a change
+-------------------------
+
+To check that a change fixes what it should and changes nothing else, run
+the tests on a build without it and record what they observe, then on a
+build with it and compare:
+
+  test/macos/run-tests.sh --record /tmp/before      # build without the change
+  test/macos/run-tests.sh --baseline /tmp/before    # build with the change
+
+Settings
+--------
+
+  MLTERM_APP   mlterm.app to test (default ~/mlterm.app)
+  KEEP_TMP=1   keep each test's scratch directory under /tmp
+
+Exit status: 0 if nothing failed, 1 otherwise.
