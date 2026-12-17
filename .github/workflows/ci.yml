@@ -164,7 +164,7 @@ jobs:
 
       - name: build
         run: |
-          rm tool/mlconfig/po/Makefile
+          rm -f tool/mlconfig/po/Makefile
           make; make install
           cp -R cocoa/mlterm.app ~/
           cocoa/install.sh ~/mlterm
