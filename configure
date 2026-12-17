@@ -21933,7 +21933,7 @@ $as_echo "$LINGUAS" >&6; }
 
 			MAKE_DIRS2="tool/mlconfig ${MAKE_DIRS2}"
 			OUTPUT_FILES="tool/mlconfig/Makefile ${OUTPUT_FILES}"
-			if test "${MSGFMT}" != "no"; then
+			if test -n "${MSGFMT}" && test "${MSGFMT}" != "no"; then
 				OUTPUT_FILES="tool/mlconfig/po/Makefile.in ${OUTPUT_FILES}"
 			fi
 			tools_result="$tools_result $tool"
