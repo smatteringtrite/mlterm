@@ -120,6 +120,68 @@ static void exit_program(void) {
   }
 }
 
+#ifdef USE_CGLAYER
+/*
+ * Since macOS 14 (Sonoma), a CGLayer created from the view's context in
+ * drawRect: doesn't keep pixels: every drawing command is recorded and
+ * replayed on each redraw, so output and scrolling get slower and slower
+ * until the layer is recreated (only on resize). On macOS 14 and later the
+ * layer is created from a bitmap context instead. Older macOS keeps the
+ * original code path.
+ */
+static int use_bitmap_layer(void) {
+  if (@available(macOS 14.0, *)) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+
+/* Returns a layer of width*scale x height*scale pixels, or NULL. */
+static CGLayerRef create_bitmap_layer(NSView *view, CGFloat scale) {
+  size_t width = (size_t)ceil(view.bounds.size.width * scale);
+  size_t height = (size_t)ceil(view.bounds.size.height * scale);
+  CGColorSpaceRef cs;
+  CGContextRef bmp = NULL;
+  CGLayerRef new_layer;
+
+  if (width == 0 || height == 0) {
+    return NULL;
+  }
+
+  if ((cs = view.window.colorSpace.CGColorSpace)) {
+    bmp = CGBitmapContextCreate(NULL, width, height, 8, 0, cs,
+                                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+  }
+
+  if (!bmp && (cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB))) {
+    bmp = CGBitmapContextCreate(NULL, width, height, 8, 0, cs,
+                                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+    CGColorSpaceRelease(cs);
+  }
+
+  if (!bmp) {
+    return NULL;
+  }
+
+  new_layer = CGLayerCreateWithContext(bmp, CGSizeMake(width, height), NULL);
+  CGContextRelease(bmp);
+
+  return new_layer;
+}
+
+static void draw_layer(CGContextRef screen_ctx, CGLayerRef layer, NSView *view) {
+  if (use_bitmap_layer()) {
+    /* A bitmap layer is in pixels. Fit it to the view (in points). */
+    CGContextDrawLayerInRect(screen_ctx,
+                             CGRectMake(0, 0, view.bounds.size.width, view.bounds.size.height),
+                             layer);
+  } else {
+    CGContextDrawLayerAtPoint(screen_ctx, CGPointMake(0, 0), layer);
+  }
+}
+#endif
+
 static void monitor_pty(void) {
 #if 0
   /* normal user (Don't call before NSApplicationMain()) */
@@ -381,6 +443,17 @@ int cocoa_dialog_alert(const char *msg);
 
   [super setFrameSize:s];
 }
+
+- (void)viewDidChangeBackingProperties {
+  [super viewDidChangeBackingProperties];
+
+  /* A bitmap layer has a fixed scale. Recreate it (e.g. moved to a non-Retina display). */
+  if (layer && use_bitmap_layer()) {
+    CGLayerRelease(layer);
+    layer = nil;
+    [self setNeedsDisplay:YES];
+  }
+}
 #endif
 
 static void reset_position(ui_window_t *uiwindow) {
@@ -592,16 +665,26 @@ static void reset_position(ui_window_t *uiwindow) {
 
 #ifdef USE_CGLAYER
   if (!layer) {
-    layer = CGLayerCreateWithContext(screen_ctx, self.bounds.size, NULL);
-    ctx = CGLayerGetContext(layer);
+    CGFloat scale = 1.0;
+
+    if (use_bitmap_layer() && self.window) {
+      scale = self.window.backingScaleFactor;
+      layer = create_bitmap_layer(self, scale);
+    }
+
+    if (layer) {
+      ctx = CGLayerGetContext(layer);
+      CGContextScaleCTM(ctx, scale, scale);
+    } else {
+      layer = CGLayerCreateWithContext(screen_ctx, self.bounds.size, NULL);
+      ctx = CGLayerGetContext(layer);
+    }
 
     if (uiwindow->update_window_flag == 0) {
       uiwindow->update_window_flag = 3; /* UPDATE_SCREEN|UPDATE_CURSOR (ui_screen.c) */
     }
     forceExpose = 1;
   }
-
-  CGPoint p = CGPointMake(0, 0);
 #endif
 
   CGContextSetBlendMode(ctx, kCGBlendModeCopy);
@@ -615,7 +698,7 @@ static void reset_position(ui_window_t *uiwindow) {
                   :uiwindow->height];
     CGContextFlush(ctx);
 #ifdef USE_CGLAYER
-    CGContextDrawLayerAtPoint(screen_ctx, p, layer);
+    draw_layer(screen_ctx, layer, self);
 #endif
 
     [[NSRunLoop currentRunLoop]
@@ -638,7 +721,7 @@ static void reset_position(ui_window_t *uiwindow) {
   uiwindow->update_window_flag = 0;
 
 #ifdef USE_CGLAYER
-  CGContextDrawLayerAtPoint(screen_ctx, p, layer);
+  draw_layer(screen_ctx, layer, self);
 #endif
 }
 
